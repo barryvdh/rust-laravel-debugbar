@@ -1,7 +1,7 @@
 # Laravel Debugbar for Rust
 
 A debug bar for [Laravel for Rust](https://github.com/laravel/rust) applications. It is a thin
-adapter around the framework-agnostic [`debugbar`](../rust-debugbar) crate, the Rust port of
+adapter around the framework-agnostic [`debugbar`](https://crates.io/crates/debugbar) crate, the Rust port of
 [php-debugbar](https://github.com/php-debugbar/php-debugbar).
 
 While `APP_DEBUG` is on, every HTML page gets the bar. It shows:
@@ -19,7 +19,7 @@ happen. Data collected before a redirect is shown on the page the browser lands 
 
 ```toml
 [dependencies]
-laravel-debugbar = { path = "../rust-laravel-debugbar", features = ["database"] }
+laravel-debugbar = { version = "0.1", features = ["database"] }
 ```
 
 Leave out the `database` feature in an application without a database.
