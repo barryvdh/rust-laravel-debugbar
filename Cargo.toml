@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 description = "Debug bar for Laravel for Rust applications"
 license = "MIT"
+repository = "https://github.com/barryvdh/rust-laravel-debugbar"
 readme = "README.md"
 include = ["src/**", "examples/**", "tests/**", "README.md", "LICENSE"]
 keywords = ["laravel", "debugbar", "debug", "profiler"]
