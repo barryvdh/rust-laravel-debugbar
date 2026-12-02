@@ -4,13 +4,16 @@ A debug bar for [Laravel for Rust](https://github.com/laravel/rust) applications
 adapter around the framework-agnostic [`debugbar`](https://crates.io/crates/debugbar) crate, the Rust port of
 [php-debugbar](https://github.com/php-debugbar/php-debugbar).
 
-While `APP_DEBUG` is on, every HTML page gets the bar. It shows:
+While `APP_DEBUG` is on, and the environment isn't `production` or `testing`, every HTML page
+gets the bar. It shows:
 
 - **Messages**: everything logged with `tracing` during the request, plus your own messages
-- **Request**: method, URI, query, headers and cookies
-- **Timeline**: the request's duration, with each query on it
+- **Request**: method, URI, matched route, query, headers and cookies
+- **Timeline**: the request's duration, with each query and outgoing request on it
 - **Exceptions**: the failures Laravel reports (errors with a `5xx` status)
 - **Database**: every query, with its duration, connection and the line that ran it
+- **Views**: the views that were rendered
+- **HTTP**: the requests sent with Laravel's HTTP client
 
 JSON and AJAX responses point to their data with a header, so the bar picks them up as they
 happen. Data collected before a redirect is shown on the page the browser lands on.
@@ -60,9 +63,12 @@ in production and what it records is dropped.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DEBUGBAR_ENABLED` | follows `APP_DEBUG` | Turns the bar on or off |
+| `DEBUGBAR_ENABLED` | unset | Turns the bar on or off, whatever the environment |
 | `DEBUGBAR_PREFIX` | `/_debugbar` | Where the bar serves its assets and stored requests |
-| `DEBUGBAR_STORAGE_PATH` | none | A directory to keep requests in; otherwise the last 100 are kept in memory |
+| `DEBUGBAR_STORAGE` | `file` | `file` keeps requests across restarts; `memory` keeps the last 100 |
+| `DEBUGBAR_STORAGE_PATH` | `storage/debugbar` | The directory for file storage |
+| `DEBUGBAR_STORAGE_HOURS` | `24` | Stored requests older than this are deleted |
+| `DEBUGBAR_OPEN_STORAGE` | `false` | Lets every address read the stored requests, instead of only local and private ones |
 | `DEBUGBAR_SLOW_QUERY_MS` | `100` | Queries slower than this are marked as slow |
 
 Or change `DebugbarConfig` in `with_config`:
@@ -73,7 +79,8 @@ Or change `DebugbarConfig` in `with_config`:
 })
 ```
 
-The bar exposes request data, so never turn it on in production.
+The bar exposes request data, so never turn it on in production. Add `storage/debugbar` to
+your `.gitignore`.
 
 ## Good to know
 
@@ -81,8 +88,11 @@ The bar exposes request data, so never turn it on in production.
   so queries show their placeholders and each binding's type.
 - The bar belongs to the task that handles the request. Work started with `task::spawn` isn't
   collected.
-- Views, events, cache and the HTTP client don't have their own tabs yet. Their `laravel::*`
-  debug log lines appear under Messages when `LOG_LEVEL` lets them through.
+- Views and HTTP requests come from the lines Laravel logs about them, so they show a name and
+  a duration, not the view's data or the response. Cache, Redis and mail lines appear under
+  Messages.
+- Transport crates such as `hyper` and `sqlx`, and everything at the `trace` level, are left out
+  of Messages.
 
 ## Demo
 

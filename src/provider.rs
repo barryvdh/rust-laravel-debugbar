@@ -1,15 +1,18 @@
 use std::error::Error as StdError;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use debugbar::DebugBar;
 use debugbar::axum::{AxumDebugBar, Debugbar};
+use debugbar::collectors::{HttpCollector, TemplateCollector};
 use debugbar::storage::{FileStorage, MemoryStorage, Storage};
+use laravel::axum::extract::State;
 use laravel::axum::middleware::from_fn_with_state;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
-use laravel::http::{Next, Request, Response, layer, middleware};
+use laravel::http::{Next, Request, Response, StatusCode, layer, middleware};
 
 use crate::config::DebugbarConfig;
 use crate::current::{CURRENT, current};
@@ -29,9 +32,16 @@ impl ServiceProvider for DebugbarServiceProvider {
         }
         let config = app.config().section::<DebugbarConfig>().clone();
 
-        let storage: Arc<dyn Storage> = match &config.storage_path {
-            Some(path) => Arc::new(FileStorage::new(path)),
-            None => Arc::new(MemoryStorage::default()),
+        let storage: Arc<dyn Storage> = if config.storage == "memory" {
+            Arc::new(MemoryStorage::default())
+        } else {
+            let path = config
+                .storage_path
+                .as_ref()
+                .map_or_else(|| app.config().app.storage_path("debugbar"), Into::into);
+            let storage = FileStorage::new(path);
+            storage.set_auto_prune(Some(u64::from(config.storage_hours)), None);
+            Arc::new(storage)
         };
         let slow_query_ms = config.slow_query_ms;
         let settings = AxumDebugBar::new()
@@ -39,6 +49,13 @@ impl ServiceProvider for DebugbarServiceProvider {
             .storage(Some(storage))
             .factory(move || new_debugbar(slow_query_ms));
 
+        if !config.open_storage {
+            let open = format!("/{}/open", config.prefix.trim_matches('/'));
+            app.middleware().append(layer(from_fn_with_state(
+                Arc::<str>::from(open),
+                guard_storage,
+            )));
+        }
         app.middleware()
             .append(layer(from_fn_with_state(
                 settings,
@@ -66,7 +83,47 @@ fn new_debugbar(slow_query_ms: u32) -> DebugBar {
     let debugbar = DebugBar::standard();
     #[cfg(feature = "database")]
     let _ = debugbar.add_collector(crate::queries::collector(slow_query_ms));
+    let _ = debugbar.add_collector(TemplateCollector::default());
+    let _ = debugbar.add_collector(HttpCollector::default());
+    debugbar.link_time_collector();
     debugbar
+}
+
+/// Keeps the stored requests, which hold headers and cookies, to the developer's own network.
+async fn guard_storage(
+    State(open): State<Arc<str>>,
+    request: laravel::axum::extract::Request,
+    next: laravel::axum::middleware::Next,
+) -> laravel::axum::response::Response {
+    if request.uri().path() != &*open {
+        return next.run(request).await;
+    }
+
+    let request = Request::from_http(request);
+    if is_local(request.ip()) {
+        next.run(request.into_http()).await
+    } else {
+        laravel::axum::response::IntoResponse::into_response((
+            StatusCode::FORBIDDEN,
+            "The debug bar's stored requests can only be read from a local address.",
+        ))
+    }
+}
+
+/// Whether an address is on this machine or its private network. A request
+/// without a known peer, such as one a test builds, counts as local.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.is_unspecified()
+        }
+    }
 }
 
 /// Makes the request's debug bar the [current](crate::current) one while the
@@ -112,5 +169,28 @@ impl fmt::Display for Reported<'_> {
 impl StdError for Reported<'_> {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         self.0.chain().nth(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local;
+
+    #[test]
+    fn only_local_and_private_addresses_are_local() {
+        for local in [
+            "127.0.0.1",
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.16.3.1",
+            "::1",
+            "fd00::1",
+            "0.0.0.0",
+        ] {
+            assert!(is_local(local.parse().unwrap()), "{local}");
+        }
+        for remote in ["8.8.8.8", "203.0.113.5", "2001:4860:4860::8888"] {
+            assert!(!is_local(remote.parse().unwrap()), "{remote}");
+        }
     }
 }

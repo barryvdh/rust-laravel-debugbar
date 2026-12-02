@@ -29,6 +29,16 @@ async fn queries() -> laravel::Result<Json<Value>> {
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Writes the lines Laravel itself logs for a view, an outgoing request and a cache read.
+async fn framework() -> Json<Value> {
+    tracing::debug!(target: "laravel::view", view = "orders.index", duration_ms = 0.25, "View rendered");
+    tracing::debug!(target: "laravel::http::client", status = 200, duration_ms = 12.5, "GET https://example.com/orders 200 12.5ms");
+    tracing::debug!(target: "laravel::cache", key = "orders", "Cache hit");
+    tracing::debug!(target: "hyper_util::client::legacy::pool", "reuse idle connection");
+
+    Json(json!({ "ok": true }))
+}
+
 async fn fail() -> laravel::Result<String> {
     Err(laravel::abort_with(500, "the import broke"))
 }
@@ -42,7 +52,12 @@ async fn leave() -> Redirect {
 fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([("APP_DEBUG", "true"), ("DATABASE_URL", "sqlite::memory:")])
+        .with_envs([
+            ("APP_DEBUG", "true"),
+            ("DATABASE_URL", "sqlite::memory:"),
+            ("DEBUGBAR_ENABLED", "true"),
+            ("DEBUGBAR_STORAGE", "memory"),
+        ])
         .with_providers(|providers| {
             providers.add(DebugbarServiceProvider);
         })
@@ -51,6 +66,7 @@ fn configure() -> ApplicationBuilder {
                 route.get("/page", page);
                 route.get("/data", data);
                 route.get("/queries", queries);
+                route.get("/framework", framework);
                 route.get("/fail", fail);
                 route.get("/leave", leave);
             });
@@ -91,6 +107,7 @@ async fn pages_get_the_bar_with_their_messages(app: Application) {
     assert!(html.contains("from tracing"));
     assert!(html.contains(r#""method":"GET""#));
     assert!(html.contains(r#""uri":"/page""#));
+    assert!(html.contains(r#""route":"/page""#));
 }
 
 #[laravel::test(app = create)]
@@ -131,6 +148,29 @@ async fn queries_are_collected(app: Application) {
         .expect("the handler's query");
     assert!(statement.to_string().contains("package.rs:"));
     assert!(statement.to_string().contains("<i64>"));
+    assert!(data["time"]["measures"].to_string().contains("AS id"));
+}
+
+#[laravel::test(app = create)]
+async fn framework_lines_go_to_their_own_tabs(app: Application) {
+    let _logger = log_to_the_bar();
+
+    let response = app.get("/framework").await;
+
+    let data = dataset(&app, &response).await;
+    assert!(data["templates"].to_string().contains("orders.index"));
+    assert!(
+        data["http"]
+            .to_string()
+            .contains("https://example.com/orders")
+    );
+    assert!(data["messages"].to_string().contains("Cache hit"));
+    assert!(!data["messages"].to_string().contains("View rendered"));
+    assert!(
+        !data["messages"]
+            .to_string()
+            .contains("reuse idle connection")
+    );
 }
 
 #[laravel::test(app = create)]
@@ -155,8 +195,10 @@ async fn data_survives_a_redirect(app: Application) {
 }
 
 #[laravel::test]
-async fn the_bar_follows_app_debug() {
-    let app = configure().with_envs([("APP_DEBUG", "false")]).create();
+async fn the_bar_is_off_without_app_debug() {
+    let app = configure()
+        .with_envs([("APP_DEBUG", "false"), ("DEBUGBAR_ENABLED", "")])
+        .create();
 
     let response = app.get("/page").await;
 
@@ -165,6 +207,13 @@ async fn the_bar_follows_app_debug() {
     app.get("/data")
         .await
         .assert_header_missing("phpdebugbar-id");
+}
+
+#[laravel::test]
+async fn the_bar_is_off_in_tests_unless_it_is_turned_on() {
+    let app = configure().with_envs([("DEBUGBAR_ENABLED", "")]).create();
+
+    assert!(!app.get("/page").await.text().contains("phpdebugbar"));
 }
 
 #[laravel::test]

@@ -29,7 +29,7 @@ pub(crate) fn record(query: &QueryInfo) {
                 binding
                     .value
                     .clone()
-                    .unwrap_or_else(|| format!("<{}>", binding.type_name)),
+                    .unwrap_or_else(|| format!("<{}>", short_type_name(binding.type_name))),
             )
         })
         .collect();
@@ -46,4 +46,40 @@ pub(crate) fn record(query: &QueryInfo) {
             .with_source(Some(source))
             .with_times(end - query.elapsed.as_secs_f64(), end),
     );
+}
+
+/// `core::option::Option<alloc::string::String>` as `Option<String>`.
+fn short_type_name(name: &str) -> String {
+    let mut short = String::new();
+    let mut path = String::new();
+    for character in name.chars() {
+        if character.is_alphanumeric() || character == '_' || character == ':' {
+            path.push(character);
+        } else {
+            short.push_str(path.rsplit("::").next().unwrap_or_default());
+            path.clear();
+            short.push(character);
+        }
+    }
+    short.push_str(path.rsplit("::").next().unwrap_or_default());
+
+    short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_type_name;
+
+    #[test]
+    fn a_type_name_loses_its_module_paths() {
+        assert_eq!(short_type_name("i64"), "i64");
+        assert_eq!(
+            short_type_name("core::option::Option<&str>"),
+            "Option<&str>"
+        );
+        assert_eq!(
+            short_type_name("std::collections::HashMap<alloc::string::String, i64>"),
+            "HashMap<String, i64>"
+        );
+    }
 }
