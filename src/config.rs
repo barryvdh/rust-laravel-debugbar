@@ -31,6 +31,14 @@ pub struct DebugbarConfig {
     #[env("DEBUGBAR_OPEN_STORAGE", default = false)]
     pub open_storage: bool,
 
+    /// Shows the session's data, with tokens masked.
+    #[env("DEBUGBAR_COLLECT_SESSION", default = true)]
+    pub collect_session: bool,
+
+    /// The editor that file links open, such as `vscode`, `phpstorm`, `cursor` or `zed`.
+    #[env("DEBUGBAR_EDITOR")]
+    pub editor: Option<String>,
+
     /// Queries slower than this many milliseconds are marked as slow.
     #[env("DEBUGBAR_SLOW_QUERY_MS", default = 100)]
     pub slow_query_ms: u32,

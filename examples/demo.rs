@@ -63,7 +63,6 @@ fn main() -> ExitCode {
             ("DATABASE_URL", "sqlite::memory:"),
             ("SESSION_DRIVER", "memory"),
             ("CACHE_STORE", "memory"),
-            ("DEBUGBAR_STORAGE", "memory"),
         ])
         .with_providers(|providers| {
             providers.add(DebugbarServiceProvider);

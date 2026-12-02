@@ -1,11 +1,12 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use debugbar::DebugBar;
 use debugbar::axum::{AxumDebugBar, Debugbar};
-use debugbar::collectors::{HttpCollector, TemplateCollector};
+use debugbar::collectors::{ConfigCollector, HttpCollector, MessagesCollector, TemplateCollector};
 use debugbar::storage::{FileStorage, MemoryStorage, Storage};
 use laravel::axum::extract::State;
 use laravel::axum::middleware::from_fn_with_state;
@@ -14,9 +15,12 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::http::{Next, Request, Response, StatusCode, layer, middleware};
 
+use laravel::session::Session;
+use serde_json::Map;
+
 use crate::config::DebugbarConfig;
-use crate::current::{CURRENT, current};
-use crate::logging::MessagesLayer;
+use crate::current::{CURRENT, attach_to_span, current};
+use crate::logging::{Factory, MessagesLayer};
 
 /// Adds the debug bar to an application.
 pub struct DebugbarServiceProvider;
@@ -43,11 +47,20 @@ impl ServiceProvider for DebugbarServiceProvider {
             storage.set_auto_prune(Some(u64::from(config.storage_hours)), None);
             Arc::new(storage)
         };
-        let slow_query_ms = config.slow_query_ms;
+        let factory: Factory = {
+            let config = config.clone();
+            Arc::new(move || new_debugbar(&config))
+        };
         let settings = AxumDebugBar::new()
             .prefix(&config.prefix)
-            .storage(Some(storage))
-            .factory(move || new_debugbar(slow_query_ms));
+            .storage(Some(storage.clone()))
+            .factory({
+                let factory = factory.clone();
+                move || factory()
+            })
+            .configure_renderer(|renderer| {
+                renderer.set_hide_empty_tabs(Some(true));
+            });
 
         if !config.open_storage {
             let open = format!("/{}/open", config.prefix.trim_matches('/'));
@@ -62,14 +75,27 @@ impl ServiceProvider for DebugbarServiceProvider {
                 debugbar::axum::middleware,
             )))
             .append(bind_debugbar);
-        app.logging().layer(MessagesLayer);
-        app.errors().report_all(report);
+        if config.collect_session {
+            app.middleware().web(|web| {
+                web.append(collect_session);
+            });
+        }
+        app.logging()
+            .layer(MessagesLayer::recording(Arc::new(move || {
+                let debugbar = factory();
+                debugbar.set_storage(Some(storage.clone()));
+                debugbar
+            })));
+        let base_path = app.config().app.base_path.clone();
+        app.errors()
+            .report_all(move |error| report(error, &base_path));
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         #[cfg(feature = "database")]
         if DebugbarConfig::is_enabled(app.config()) {
-            laravel::db::listen(crate::queries::record);
+            let base_path = app.config().app.base_path.clone();
+            laravel::db::listen(move |query| crate::queries::record(query, &base_path));
         }
         #[cfg(not(feature = "database"))]
         let _ = app;
@@ -78,14 +104,21 @@ impl ServiceProvider for DebugbarServiceProvider {
     }
 }
 
-#[cfg_attr(not(feature = "database"), allow(unused_variables))]
-fn new_debugbar(slow_query_ms: u32) -> DebugBar {
+fn new_debugbar(config: &DebugbarConfig) -> DebugBar {
     let debugbar = DebugBar::standard();
     #[cfg(feature = "database")]
-    let _ = debugbar.add_collector(crate::queries::collector(slow_query_ms));
+    let _ = debugbar.add_collector(crate::queries::collector(config.slow_query_ms));
     let _ = debugbar.add_collector(TemplateCollector::default());
     let _ = debugbar.add_collector(HttpCollector::default());
+    let _ = debugbar.add_collector(MessagesCollector::new("cache"));
+    let _ = debugbar.add_collector(MessagesCollector::new("redis"));
+    if config.collect_session {
+        let _ = debugbar.add_collector(ConfigCollector::with_name(Map::new(), "session"));
+    }
     debugbar.link_time_collector();
+    if let Some(editor) = &config.editor {
+        debugbar.set_editor(editor);
+    }
     debugbar
 }
 
@@ -134,19 +167,48 @@ pub async fn bind_debugbar(request: Request, next: Next) -> Response {
         .extension::<Debugbar>()
         .map(|debugbar| Arc::clone(&debugbar.0))
     {
-        Some(debugbar) => CURRENT.scope(debugbar, next.run(request)).await,
+        Some(debugbar) => {
+            attach_to_span(&debugbar);
+            CURRENT.scope(debugbar, next.run(request)).await
+        }
         None => next.run(request).await,
     }
 }
 
-fn report(error: &laravel::Error) {
+/// Shows the session as it is once the request has been handled.
+#[middleware]
+pub async fn collect_session(request: Request, next: Next) -> Response {
+    let session = request.extension::<Session>().cloned();
+
+    let response = next.run(request).await;
+
+    if let Some(session) = session
+        && let Some(collector) =
+            current().and_then(|debugbar| debugbar.get::<ConfigCollector>("session"))
+    {
+        let mut data = session.all();
+        for (key, value) in &mut data {
+            if key.contains("token") {
+                *value = "***".into();
+            }
+        }
+        collector.set_data(data);
+    }
+
+    response
+}
+
+fn report(error: &laravel::Error, base_path: &Path) {
     let Some(exceptions) = current().and_then(|debugbar| debugbar.exceptions()) else {
         return;
     };
 
     let reported = Reported(error);
     match error.location() {
-        Some(location) => exceptions.add_error_at(&reported, location.file(), location.line()),
+        Some(location) => {
+            let file = base_path.join(location.file());
+            exceptions.add_error_at(&reported, &file.display().to_string(), location.line());
+        }
         None => exceptions.add_error(&reported),
     }
 }

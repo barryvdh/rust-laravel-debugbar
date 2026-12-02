@@ -1,5 +1,6 @@
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
+use laravel::session::Session;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::view::Html;
@@ -39,6 +40,21 @@ async fn framework() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+async fn remember(session: Session) -> Json<Value> {
+    session.put("cart", 3);
+
+    Json(json!({ "ok": true }))
+}
+
+async fn background() -> laravel::Result<Json<Value>> {
+    laravel::task::spawn(async {
+        tracing::info!("from a spawned task");
+    })
+    .await?;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn fail() -> laravel::Result<String> {
     Err(laravel::abort_with(500, "the import broke"))
 }
@@ -67,6 +83,8 @@ fn configure() -> ApplicationBuilder {
                 route.get("/data", data);
                 route.get("/queries", queries);
                 route.get("/framework", framework);
+                route.get("/remember", remember);
+                route.get("/background", background);
                 route.get("/fail", fail);
                 route.get("/leave", leave);
             });
@@ -79,7 +97,7 @@ fn create() -> Application {
 
 /// Tests don't start the application's logger, so they install the layer the provider registers.
 fn log_to_the_bar() -> DefaultGuard {
-    tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer))
+    tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()))
 }
 
 /// The dataset a response's `phpdebugbar-id` header points to.
@@ -164,7 +182,8 @@ async fn framework_lines_go_to_their_own_tabs(app: Application) {
             .to_string()
             .contains("https://example.com/orders")
     );
-    assert!(data["messages"].to_string().contains("Cache hit"));
+    assert!(data["cache"].to_string().contains("Cache hit"));
+    assert!(!data["messages"].to_string().contains("Cache hit"));
     assert!(!data["messages"].to_string().contains("View rendered"));
     assert!(
         !data["messages"]
@@ -192,6 +211,25 @@ async fn data_survives_a_redirect(app: Application) {
 
     response.assert_ok();
     assert!(response.text().contains("before the redirect"));
+}
+
+#[laravel::test(app = create)]
+async fn the_session_is_shown_with_its_token_masked(app: Application) {
+    let response = app.get("/remember").await;
+
+    let data = dataset(&app, &response).await;
+    assert_eq!(data["session"]["cart"], 3);
+    assert_eq!(data["session"]["_token"], "***");
+}
+
+#[laravel::test(app = create)]
+async fn spawned_tasks_log_to_the_request_that_started_them(app: Application) {
+    let _logger = log_to_the_bar();
+
+    let response = app.get("/background").await;
+
+    let data = dataset(&app, &response).await;
+    assert!(data["messages"].to_string().contains("from a spawned task"));
 }
 
 #[laravel::test]

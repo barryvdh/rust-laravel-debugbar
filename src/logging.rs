@@ -1,15 +1,19 @@
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use debugbar::DebugBar;
-use debugbar::collectors::{HttpCollector, RequestDataCollector, TemplateCollector};
+use debugbar::collectors::{
+    HttpCollector, MessagesCollector, RequestDataCollector, TemplateCollector,
+};
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
-use tracing::span::{Id, Record};
+use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
+use tracing_subscriber::registry::LookupSpan;
 
-use crate::current::current;
+use crate::current::{SpanBar, in_task, of_span};
 
 /// Crates that log how bytes move, which says little about the request.
 const TRANSPORT_TARGETS: [&str; 9] = [
@@ -24,52 +28,108 @@ const TRANSPORT_TARGETS: [&str; 9] = [
     "tokio",
 ];
 
+/// Makes the debug bar that records a command or a job.
+pub(crate) type Factory = Arc<dyn Fn() -> DebugBar + Send + Sync>;
+
 /// A `tracing` layer that sends what is logged while handling a request to its
 /// debug bar. The provider registers it with the application's logger.
 ///
-/// Laravel's own lines about rendered views and outgoing HTTP requests go to
-/// their tabs, and everything else to Messages.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MessagesLayer;
+/// Laravel's own lines about rendered views, outgoing HTTP requests, the cache
+/// and Redis go to their tabs, and everything else to Messages.
+#[derive(Clone, Default)]
+pub struct MessagesLayer {
+    /// With a factory, console commands and queued jobs are recorded too.
+    factory: Option<Factory>,
+}
 
-impl<S: Subscriber> Layer<S> for MessagesLayer {
-    fn on_record(&self, _span: &Id, values: &Record<'_>, _context: Context<'_, S>) {
-        let Some(debugbar) = current() else {
+impl MessagesLayer {
+    pub(crate) fn recording(factory: Factory) -> Self {
+        Self {
+            factory: Some(factory),
+        }
+    }
+}
+
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for MessagesLayer {
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        let (Some(factory), Some(span)) = (&self.factory, context.span(id)) else {
             return;
         };
+        let metadata = attributes.metadata();
+        let (method, name_field) = match (metadata.target(), metadata.name()) {
+            ("laravel::console", "command") => ("CLI", "command"),
+            ("laravel::queue", "job") => ("JOB", "job"),
+            _ => return,
+        };
+        // A command or job run by a request, such as a job on the sync queue, belongs to the request.
+        if in_task().is_some() || span.parent().and_then(of_span).is_some() {
+            return;
+        }
 
+        let mut fields = Fields::default();
+        attributes.record(&mut fields);
+        let name = fields
+            .text(name_field)
+            .or_else(|| fields.text("otel.name"))
+            .unwrap_or(name_field)
+            .to_owned();
+
+        let debugbar = factory();
+        debugbar.set_request(method, &name, None);
+        span.extensions_mut().replace(SpanBar {
+            debugbar: Arc::new(debugbar),
+            owned: true,
+        });
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
         let mut fields = Fields::default();
         values.record(&mut fields);
 
         // Laravel records the matched route on the request's span.
         if let Some(route) = fields.context.remove("route")
+            && let Some(debugbar) = in_task().or_else(|| context.span(id).and_then(of_span))
             && let Some(request) = debugbar.first::<RequestDataCollector>()
         {
             request.set("route", route);
         }
     }
 
-    fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
+    fn on_close(&self, id: Id, context: Context<'_, S>) {
+        let Some(span) = context.span(&id) else {
+            return;
+        };
+        let bar = span.extensions_mut().remove::<SpanBar>();
+
+        if let Some(bar) = bar.filter(|bar| bar.owned) {
+            bar.debugbar.collect();
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
         let metadata = event.metadata();
         if *metadata.level() == Level::TRACE || is_transport(metadata.target()) {
             return;
         }
-        let Some(debugbar) = current() else {
+        let Some(debugbar) = in_task().or_else(|| context.event_span(event).and_then(of_span))
+        else {
             return;
         };
 
         let mut fields = Fields::default();
         event.record(&mut fields);
 
-        let handled = match metadata.target() {
-            "laravel::view" => view(&debugbar, &fields),
-            "laravel::http::client" => http_request(&debugbar, &fields),
-            _ => false,
+        let tab = match metadata.target() {
+            "laravel::view" if view(&debugbar, &fields) => return,
+            "laravel::http::client" if http_request(&debugbar, &fields) => return,
+            "laravel::cache" => "cache",
+            "laravel::redis" => "redis",
+            _ => "messages",
         };
-        if handled {
-            return;
-        }
-        let Some(messages) = debugbar.messages() else {
+        let Some(messages) = debugbar
+            .get::<MessagesCollector>(tab)
+            .or_else(|| debugbar.messages())
+        else {
             return;
         };
 

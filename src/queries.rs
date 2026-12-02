@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use debugbar::collectors::{QueryCollector, TracedStatement};
 use debugbar::formatter::Source;
 use debugbar::util::now;
@@ -15,7 +17,7 @@ pub(crate) fn collector(slow_query_ms: u32) -> QueryCollector {
 }
 
 /// Adds a query to the debug bar of the request that ran it.
-pub(crate) fn record(query: &QueryInfo) {
+pub(crate) fn record(query: &QueryInfo, base_path: &Path) {
     let Some(collector) = current().and_then(|debugbar| debugbar.first::<QueryCollector>()) else {
         return;
     };
@@ -34,7 +36,7 @@ pub(crate) fn record(query: &QueryInfo) {
         })
         .collect();
     let source = Source {
-        file: Some(query.location.file().to_owned()),
+        file: Some(base_path.join(query.location.file()).display().to_string()),
         line: Some(query.location.line()),
         ..Source::default()
     };
