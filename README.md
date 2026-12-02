@@ -90,7 +90,7 @@ The bar exposes request data, so never turn it on in production.
 cargo run --example demo --features database -- serve
 ```
 
-Then open <http://localhost:8000>.
+Then open the URL it prints.
 
 ## Development
 

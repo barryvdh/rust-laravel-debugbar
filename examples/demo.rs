@@ -54,6 +54,7 @@ async fn fail() -> laravel::Result<String> {
 fn main() -> ExitCode {
     Application::configure()
         .with_envs([
+            ("APP_ENV", "local"),
             ("APP_DEBUG", "true"),
             (
                 "APP_KEY",
