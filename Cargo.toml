@@ -1,0 +1,27 @@
+[package]
+name = "laravel-debugbar"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Debug bar for Laravel for Rust applications"
+license = "MIT"
+keywords = ["laravel", "debugbar", "debug", "profiler"]
+categories = ["development-tools::debugging", "web-programming"]
+
+[features]
+database = ["laravel-rust/database"]
+
+[dependencies]
+debugbar = { path = "../rust-debugbar", features = ["axum"] }
+laravel-rust = { version = "0.1", default-features = false }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+
+[dev-dependencies]
+laravel-rust = { version = "0.1", default-features = false, features = ["minijinja", "database-sqlite"] }
+
+[[example]]
+name = "demo"
+required-features = ["database"]

@@ -1,0 +1,28 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: rust-laravel-debugbar
+      # Until `debugbar` is published, it is a path dependency next to this repository.
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/rust-debugbar
+          path: rust-debugbar
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+        working-directory: rust-laravel-debugbar
+      - run: cargo clippy --features database --all-targets -- -D warnings
+        working-directory: rust-laravel-debugbar
+      - run: cargo test --features database
+        working-directory: rust-laravel-debugbar
