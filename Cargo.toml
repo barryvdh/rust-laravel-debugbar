@@ -16,14 +16,14 @@ database = ["laravel-rust/database"]
 
 [dependencies]
 debugbar = { version = "0.1", path = "../rust-debugbar", features = ["axum"] }
-laravel-rust = { version = "0.1", default-features = false }
+laravel-rust = { version = "0.2", default-features = false }
 serde_json = "1"
 tokio = { version = "1", features = ["rt"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["minijinja", "database-sqlite"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["minijinja", "database-sqlite"] }
 
 [[example]]
 name = "demo"
